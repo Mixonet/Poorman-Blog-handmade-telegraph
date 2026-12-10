@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Личный онлайн-дневник М.М.М.</title>
+</head>
+<body>
+
+    <header>
+        <h1>Личный Онлайн-Дневник</h1>
+        <p>М - Миши М - Мериона М - Миксона</p>
+
+        <nav aria-label="Основная навигация">
+            <a href="#editor-section">Написать пост</a> |
+            <a href="#feed-section">Лента</a> |
+            <a href="#stats-aside">Статистика и управление</a>
+        </nav>
+    </header>
+
+    <hr>
+
+    <main>
+
+        <section id="editor-section">
+            <h2>Создать новую запись</h2>
+            <form id="post-form">
+                <p>
+                    <label for="post-title"><strong>Заголовок (необязательно):</strong></label><br>
+                    <input type="text" id="post-title" placeholder="Заголовок записи..." size="50">
+                </p>
+                <p>
+                    <label for="post-text"><strong>Текст записи:</strong></label><br>
+                    <textarea id="post-text" rows="5" cols="52" placeholder="Напишите что-нибудь..."></textarea>
+                </p>
+
+                <details open>
+
+                    <summary><strong>Прикрепить файлы (картинки, треки, видео, документы любых форматов)</strong></summary>
+                    <p>
+                        <label for="post-files">Выберите один или несколько файлов с устройства:</label><br>
+                        <input type="file" id="post-files" multiple>
+                    </p>
+                    <p>
+                        <label for="post-caption">Подпись к медиафайлам (необязательно):</label><br>
+                        <input type="text" id="post-caption" placeholder="Описание для фото/трека/видео..." size="50">
+                    </p>
+                </details>
+
+                <p>
+                    <button type="submit"><strong>Опубликовать</strong></button>
+                </p>
+            </form>
+        </section>
+
+        <hr>
+
+        <section id="feed-section">
+            <h2>Лента дневника (<span id="current-page-label">Страница 1</span>)</h2>
+
+            <!-- Контейнер, куда динамически добавляются семантические теги <article> -->
+            <div id="feed-container">
+                <p><em>Дневник пока пуст. Добавьте первую запись через форму выше!</em></p>
+            </div>
+
+            <!-- 
+                Тег <nav> используется для пагинации,чтобы переходить между страницами дневника до бесконечности.
+            -->
+            <nav id="pagination-nav" aria-label="Навигация по страницам ленты">
+
+            </nav>
+        </section>
+
+        <hr>
+
+        <aside id="stats-aside">
+            <h3>Параметры ленты и хранилища</h3>
+            <p>
+                Текущий статус: <mark id="stats-counter">Всего записей: 0</mark>
+
+            </p>
+            <p>
+                <label for="page-limit">Переносить на новую страницу после каждых (кол-во постов):</label>
+                <input type="number" id="page-limit" value="5" min="1" max="100">
+            </p>
+            <p>
+                <button type="button" id="clear-db-btn">Полностью очистить дневник</button>
+            </p>
+        </aside>
+
+    </main>
+
+    <hr>
+
+    <footer>
+        <p>
+            Личный дневник. Текущая дата: 
+            <!-- Тег <time> семантически определяет дату -->
+            <time datetime="2026-12-10">10 декабря 2026</time>.
+        </p>
+    </footer>
+
+    <!-- 
+        сохраняет все загруженное в indexedDB и строит из них семантическую ленту с бесконечной пагинацией.
+    -->
+    <script>
+        const DB_NAME = 'PersonalDiaryDB';
+        const STORE_NAME = 'posts';
+        let db;
+        let currentPage = 1;
+        let activeObjectURLs = [];
+
+        // Инициализация встроенной базы данных браузера
+        const request = indexedDB.open(DB_NAME, 1);
+
+        request.onupgradeneeded = function(event) {
+            const database = event.target.result;
+            if (!database.objectStoreNames.contains(STORE_NAME)) {
+                database.createObjectStore(STORE_NAME, { keyPath: 'id', autoIncrement: true });
+            }
+        };
+
+        request.onsuccess = function(event) {
+            db = event.target.result;
+            renderFeed();
+        };
+
+        // Обработка загрузки новой записи и файлов любых форматов
+        document.getElementById('post-form').addEventListener('submit', function(event) {
+            event.preventDefault();
+
+            const titleInput = document.getElementById('post-title');
+            const textInput = document.getElementById('post-text');
+            const filesInput = document.getElementById('post-files');
+            const captionInput = document.getElementById('post-caption');
+
+            const title = titleInput.value.trim();
+            const text = textInput.value.trim();
+            const caption = captionInput.value.trim();
+            const files = Array.from(filesInput.files);
+
+            if (!title && !text && files.length === 0) {
+                alert('Введите текст или прикрепите хотя бы один файл.');
+                return;
+            }
+
+            // Сохраняем файлы как Blob-объекты напрямую в базу
+            const mediaItems = files.map(file => ({
+                name: file.name,
+                type: file.type || 'application/octet-stream',
+                size: file.size,
+                blob: file
+            }));
+
+            const newPost = {
+                title: title || 'Без заголовка',
+                text: text,
+                caption: caption,
+                media: mediaItems,
+                createdAt: new Date().toISOString()
+            };
+
+            const transaction = db.transaction([STORE_NAME], 'readwrite');
+            const store = transaction.objectStore(STORE_NAME);
+            store.add(newPost);
+
+            transaction.oncomplete = function() {
+                titleInput.value = '';
+                textInput.value = '';
+                filesInput.value = '';
+                captionInput.value = '';
+                currentPage = 1; // Переходим на первую страницу, чтобы сразу увидеть новый пост
+                renderFeed();
+            };
+        });
+
+        // Отрисовка ленты с использованием семантических тегов
+
+        function renderFeed() {
+            if (!db) return;
+
+            activeObjectURLs.forEach(url => URL.revokeObjectURL(url));
+            activeObjectURLs = [];
+
+            const transaction = db.transaction([STORE_NAME], 'readonly');
+            const store = transaction.objectStore(STORE_NAME);
+            const getAllRequest = store.getAll();
+
+            getAllRequest.onsuccess = function() {
+                const allPosts = getAllRequest.result.reverse();
+                const postsPerPage = parseInt(document.getElementById('page-limit').value, 10) || 5;
+
+                const totalPosts = allPosts.length;
+                const totalPages = Math.max(1, Math.ceil(totalPosts / postsPerPage));
+                if (currentPage > totalPages) currentPage = totalPages;
+
+                document.getElementById('stats-counter').textContent = `Всего записей: ${totalPosts} (Страниц: ${totalPages})`;
+                document.getElementById('current-page-label').textContent = `Страница ${currentPage} из ${totalPages}`;
+
+                const feedContainer = document.getElementById('feed-container');
+                feedContainer.innerHTML = '';
+
+                if (totalPosts === 0) {
+                    feedContainer.innerHTML = '<p><em>Дневник пока пуст. Добавьте первую запись через форму выше!</em></p>';
+                    document.getElementById('pagination-nav').innerHTML = '';
+                    return;
+                }
+
+                // Выбираем записи только для текущей страницы
+                const startIndex = (currentPage - 1) * postsPerPage;
+                const pagePosts = allPosts.slice(startIndex, startIndex + postsPerPage);
+
+                pagePosts.forEach(post => {
+                    /* 
+                        Тег <article> создается для каждой отдельной записи в дневнике, 
+                        так как каждый пост является независимой смысловой единицей.
+                    */
+                    const article = document.createElement('article');
+
+                    // Тег <header> внутри <article> для заголовка и даты конкретного поста
+                    const articleHeader = document.createElement('header');
+                    const h3 = document.createElement('h3');
+                    h3.textContent = post.title;
+
+                    const dateObj = new Date(post.createdAt);
+                    const timeEl = document.createElement('time');
+                    timeEl.setAttribute('datetime', post.createdAt);
+                    timeEl.textContent = dateObj.toLocaleString('ru-RU');
+
+                    const dateParagraph = document.createElement('p');
+                    dateParagraph.appendChild(document.createTextNode('Опубликовано: '));
+                    dateParagraph.appendChild(timeEl);
+
+                    articleHeader.appendChild(h3);
+                    articleHeader.appendChild(dateParagraph);
+                    article.appendChild(articleHeader);
+
+                    // Текст записи
+                    if (post.text) {
+                        const textParagraph = document.createElement('p');
+                        textParagraph.style.whiteSpace = 'pre-wrap';
+                        textParagraph.textContent = post.text;
+                        article.appendChild(textParagraph);
+                    }
+
+                    // Медиафайлы обернутые в семантические
+                    if (post.media && post.media.length > 0) {
+                        post.media.forEach(item => {
+                            const figure = document.createElement('figure');
+                            const fileURL = URL.createObjectURL(item.blob);
+                            activeObjectURLs.push(fileURL);
+
+                            const fileType = item.type.toLowerCase();
+                            const fileName = item.name.toLowerCase();
+
+                            // Определение типа файла
+                            if (fileType.startsWith('image/') || /\.(jpg|jpeg|png|gif|webp|bmp|svg|ico)$/.test(fileName)) {
+                                const img = document.createElement('img');
+                                img.src = fileURL;
+                                img.alt = post.caption || item.name;
+                                img.style.maxWidth = '100%';
+                                img.height = 350;
+                                figure.appendChild(img);
+                            } else if (fileType.startsWith('audio/') || /\.(mp3|wav|flac|ogg|aac|m4a|opus|wma)$/.test(fileName)) {
+                                const audio = document.createElement('audio');
+                                audio.controls = true;
+                                audio.src = fileURL;
+                                figure.appendChild(audio);
+                            } else if (fileType.startsWith('video/') || /\.(mp4|webm|ogv|mov|mkv|avi)$/.test(fileName)) {
+                                const video = document.createElement('video');
+                                video.controls = true;
+                                video.width = 560;
+                                video.src = fileURL;
+                                figure.appendChild(video);
+                            } else {
+                                // Любой другой формат файла доступен для скачивания или открытия
+                                const downloadLink = document.createElement('a');
+                                downloadLink.href = fileURL;
+                                downloadLink.download = item.name;
+                                downloadLink.textContent = `Скачать файл: ${item.name}`;
+                                figure.appendChild(downloadLink);
+                            }
+
+                            // Тег <figcaption> для подписи к медиафайлу
+                            const figcaption = document.createElement('figcaption');
+                            const sizeMB = (item.size / (1024 * 1024)).toFixed(2);
+                            figcaption.textContent = post.caption 
+                                ? `${post.caption} (${item.name}, ${sizeMB} МБ)` 
+                                : `Файл: ${item.name} (${sizeMB} МБ)`;
+                            figure.appendChild(figcaption);
+
+                            article.appendChild(figure);
+                        });
+                    }
+
+                    const articleFooter = document.createElement('footer');
+                    const deleteBtn = document.createElement('button');
+                    deleteBtn.type = 'button';
+                    deleteBtn.textContent = 'Удалить эту запись';
+                    deleteBtn.onclick = function() {
+                        deletePost(post.id);
+                    };
+                    articleFooter.appendChild(deleteBtn);
+                    article.appendChild(articleFooter);
+
+                    article.appendChild(document.createElement('hr'));
+                    feedContainer.appendChild(article);
+                });
+
+                renderPagination(totalPages);
+            };
+        }
+
+        // Бесконечное количество страниц
+        function renderPagination(totalPages) {
+            const nav = document.getElementById('pagination-nav');
+            nav.innerHTML = '';
+
+            if (totalPages <= 1) return;
+
+            const title = document.createElement('p');
+            title.innerHTML = '<strong>Страницы дневника:</strong>';
+            nav.appendChild(title);
+
+            for (let i = 1; i <= totalPages; i++) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.textContent = i === currentPage ? `[ Страница ${i} ]` : `Страница ${i}`;
+                btn.disabled = (i === currentPage);
+                btn.onclick = function() {
+                    currentPage = i;
+                    renderFeed();
+                    document.getElementById('feed-section').scrollIntoView();
+                };
+                nav.appendChild(btn);
+                nav.appendChild(document.createTextNode(' '));
+            }
+        }
+
+        // Удаление одной или всех записи
+        function deletePost(id) {
+            const transaction = db.transaction([STORE_NAME], 'readwrite');
+            transaction.objectStore(STORE_NAME).delete(id);
+            transaction.oncomplete = function() {
+                renderFeed();
+            };
+        }
+
+        document.getElementById('clear-db-btn').addEventListener('click', function() {
+            if (confirm('Вы уверены, что хотите удалить все записи из дневника?')) {
+                const transaction = db.transaction([STORE_NAME], 'readwrite');
+                transaction.objectStore(STORE_NAME).clear();
+                transaction.oncomplete = function() {
+                    currentPage = 1;
+                    renderFeed();
+                };
+            }
+        });
+
+        document.getElementById('page-limit').addEventListener('change', function() {
+            currentPage = 1;
+            renderFeed();
+        });
+    </script>
+</body>
+</html>
